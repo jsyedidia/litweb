@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use litweb::book::load_book;
+use litweb::book::{load_book, load_book_bytes};
 use litweb::latex::{
     LatexErrorKind, LatexOptions, LatexPlanError, plan_latex, plan_latex_with_options,
 };
@@ -14,9 +14,11 @@ use litweb::weaver::{
     WeaveErrorKind, WeaveOptions, WeavePlanError, plan_weave, plan_weave_with_options,
 };
 
-fn fixture() -> PathBuf {
+fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/book/chapter_links/index.lit")
+        .join("tests/fixtures/book")
+        .join(name)
+        .join("index.lit")
 }
 
 fn output(outputs: &[PlannedOutput], name: &str) -> String {
@@ -29,7 +31,7 @@ fn output(outputs: &[PlannedOutput], name: &str) -> String {
 
 #[test]
 fn book_links_select_declared_chapters_in_both_formats() {
-    let book = load_book(fixture()).unwrap();
+    let book = load_book(fixture("chapter_links")).unwrap();
     assert_eq!(book.chapters.len(), 6);
     for identifier_index in [false, true] {
         let html = plan_weave_with_options(
@@ -121,6 +123,47 @@ fn book_links_select_declared_chapters_in_both_formats() {
         output(&tangled.outputs, "link_example.rs")
             .contains("pub const LINK: &str = \"[Absent](missing.lit)\";")
     );
+}
+
+#[test]
+fn chapter_numbers_can_skip_ahead_without_changing_link_targets_or_code() {
+    let path = fixture("rust_shape");
+    let original = load_book(&path).unwrap();
+    let manifest = original
+        .text
+        .replace("[Library]", "@chapter_number 4\n[Library]")
+        .replace("[Application]", "@chapter_number 20\n[Application]");
+    let draft = load_book_bytes(&path, manifest.as_bytes()).unwrap();
+    assert_eq!(
+        plan_tangle(&draft).unwrap(),
+        plan_tangle(&original).unwrap()
+    );
+
+    let html = plan_weave(&draft).unwrap();
+    let contents = output(&html.outputs, "index.html");
+    assert!(contents.contains(">4. Library</a>"));
+    assert!(contents.contains(">4.1. Helpers</a>"));
+    assert!(contents.contains(">20. Application</a>"));
+    let library = output(&html.outputs, "chapters/library.html");
+    assert!(library.contains("href=\"application.html#20:1\""));
+    let application = output(&html.outputs, "chapters/application.html");
+    assert!(application.contains("id=\"20:1\""));
+    assert!(application.contains("Previous: Helpers"));
+    let index = output(&html.outputs, "index-identifiers.html");
+    assert!(index.contains("href=\"chapters/application.html#20:1\""));
+
+    let tex = output(&plan_latex(&draft).unwrap().outputs, "index.tex");
+    assert_eq!(tex.matches("\\setcounter{chapter}").count(), 2);
+    assert!(tex.contains("\\setcounter{chapter}{3}\n\\LitwebLiterateChapter[Library]"));
+    assert!(tex.contains(
+        "\\LitwebLiterateChapterEnd\n\\setcounter{chapter}{19}\n\
+         \\LitwebLiterateChapter[Application]{\\hypertarget{litweb-chapter-3}"
+    ));
+    assert!(tex.contains("\\hyperlink{litweb-2-5}{4.1.5}"));
+    assert!(tex.contains("\\hyperlink{litweb-3-1}{20.1}"));
+    assert!(tex.contains("\\LitwebIdentifierDefinition{\\hyperlink{litweb-3-1}{20.1}}"));
+    let ordinary = output(&plan_latex(&original).unwrap().outputs, "index.tex");
+    assert!(!ordinary.contains("\\setcounter{chapter}"));
 }
 
 struct TestDirectory(PathBuf);

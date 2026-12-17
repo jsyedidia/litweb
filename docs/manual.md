@@ -458,6 +458,35 @@ portable, manifest-relative `.lit` path. Absolute paths, `.` and `..`
 components, backslashes, drive prefixes, repeated paths, and paths that would
 collide with the contents page are rejected before chapters are read.
 
+### Leaving a gap in chapter numbers
+
+Major chapters normally count up from 1. To work on Chapter 20 while
+Chapters 5 through 19 are still unwritten, put `@chapter_number 20` before
+the next major entry in the manifest. For example, these lines could
+follow the entry for Chapter 4.
+
+```text
+@chapter_number 20
+[The application](application.lit)
+    [Worked example](example.lit)
+[Exercises](exercises.lit)
+```
+
+The application becomes Chapter 20, its example is 20.1, and the exercises
+are Chapter 21. Both HTML and LaTeX use these numbers. Previous and Next
+follow the files in the manifest, and the tangled code stays the same.
+As you add the missing chapters, insert their entries above the command.
+Once you reach Chapter 19 you can leave the command in place or remove it.
+
+The command can also set the first chapter number. Start it in column one
+and supply a decimal integer from 1 through 2147483647, the upper limit
+for a LaTeX counter. Each major number must exceed the preceding one.
+The next chapter entry must be unindented. Two commands in a row or a
+command without a following chapter are errors. Use a fenced example to
+show a literal command.
+
+### Chapter titles and links
+
 The three title roles are independent. The manifest's `@title` names the book,
 the link label appears in contents and Previous/Next navigation, and a
 chapter's own `@title` names its page. A chapter without a nonempty title uses
@@ -494,6 +523,8 @@ paths, and targets with queries or fragments keep their ordinary behavior.
 Source links between different books and to particular sections are not
 resolved; use explicit output URLs for those destinations. Standalone input
 also preserves ordinary link targets because it has no declared book chapters.
+
+### Shared settings and named blocks
 
 The safe manifest commands `@code_type` and `@comment_type` provide defaults
 for all chapters. Repeated values use the last declaration, `none` clears a

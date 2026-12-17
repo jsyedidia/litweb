@@ -111,6 +111,7 @@ functions that read files.
 @{Manifest parse entry points}
 @{Parse a book manifest source}
 @{Append one manifest introduction line}
+@{Chapter numbering}
 @{Validate and number one manifest chapter}
 @{Check the manifest filename}
 @{Book entry parser}
@@ -311,6 +312,10 @@ for (index, line) in source_lines.iter().copied().enumerate() {
                 }
                 continue;
             }
+            "@chapter_number" => {
+                chapter_sequence.request_number(arguments, line_origin, &mut errors);
+                continue;
+            }
             "@code_type" | "@comment_type" | "@colorscheme" => {
                 if arguments.is_empty() {
                     errors.push(BookError {
@@ -422,30 +427,93 @@ fn append_introduction_line(
 }
 ---
 
-@s Validating and Numbering One Chapter
+@s Choosing a Chapter Number
 
-A Markdown link becomes a chapter only when its target looks like a `.lit`
-path. Other complete links remain introduction prose. For a chapter candidate,
-the helper validates its label and portable path, detects duplicates, advances
-the major or minor number, derives the HTML path, and checks that the chapter
-will not replace the contents page. The path set and two counters travel
-together as the state of the chapter sequence.
+Suppose the Spanish greeting belongs in Chapter 20 and French follows
+in Chapter 21. While the intervening chapters are still unwritten, put
+`@chapter_number 20` before the Spanish entry in the manifest.
 
-@code{CandidateResult} distinguishes those three outcomes without making the
-line-reading loop reproduce the validation details.
+```text
+[English](english.lit)
+    [A friendlier greeting](friendly.lit)
+@chapter_number 20
+[Spanish](spanish.lit)
+[French](french.lit)
+```
 
---- Validate and number one manifest chapter
-enum CandidateResult {
-    Introduction,
-    Chapter(ManifestChapter),
-    Invalid,
-}
+The four entries now have numbers 1, 1.1, 20 and 21. Spanish is still
+the third file to load. Its position in the list determines which page
+comes next, while its chapter number appears in headings and references.
+
+The parser remembers the requested number and its source line until it
+recognizes the next chapter entry. For example, a blank line or a link
+to a website leaves the request pending. A second request, a minor chapter
+or the end of the manifest would leave the first request unused.
+
+--- Chapter numbering
+// Both output formats accept the same range as a positive LaTeX counter.
+const MAX_CHAPTER_NUMBER: usize = i32::MAX as usize;
 
 #[derive(Default)]
 struct ChapterSequence {
     paths: HashSet<PathBuf>,
     major_number: usize,
     minor_number: usize,
+    pending: Option<(usize, SourceOrigin)>,
+}
+
+impl ChapterSequence {
+    fn request_number(
+        &mut self,
+        arguments: &str,
+        origin: SourceOrigin,
+        errors: &mut Vec<BookError>,
+    ) {
+        self.reject_unused_number(errors);
+        let number = arguments.parse::<usize>().unwrap_or(0);
+        let kind = if !arguments.bytes().all(|b| b.is_ascii_digit())
+            || !(1..=MAX_CHAPTER_NUMBER).contains(&number)
+        {
+            BookErrorKind::InvalidChapterNumber
+        } else if number <= self.major_number {
+            BookErrorKind::ChapterNumberNotIncreasing {
+                previous: self.major_number,
+            }
+        } else {
+            self.pending = Some((number, origin));
+            return;
+        };
+        errors.push(BookError { origin, kind });
+    }
+
+    fn reject_unused_number(&mut self, errors: &mut Vec<BookError>) {
+        if let Some((_, origin)) = self.pending.take() {
+            errors.push(BookError {
+                origin,
+                kind: BookErrorKind::UnusedChapterNumber,
+            });
+        }
+    }
+}
+---
+
+@s Validating and Numbering One Chapter
+
+A Markdown link becomes a chapter only when its target looks like a `.lit`
+path. Other complete links remain introduction prose. For a chapter candidate,
+the helper validates its label and portable path and detects duplicates.
+Each major entry takes the pending number if there is one. Otherwise it
+advances the major number by one. In either case, the first minor chapter
+under the new parent gets the suffix `.1`.
+
+@code{CandidateResult} tells the line-reading loop whether to keep a line
+as introduction prose, add a chapter or skip an invalid entry.
+
+--- Validate and number one manifest chapter
+enum CandidateResult {
+    Introduction,
+    Chapter(ManifestChapter),
+    Invalid,
 }
 
 fn validate_and_number_chapter(
@@ -500,6 +568,7 @@ fn validate_and_number_chapter(
     }
 
     if indented {
+        sequence.reject_unused_number(errors);
         if sequence.major_number == 0 {
             errors.push(BookError {
                 origin: origin.clone(),
@@ -508,7 +577,17 @@ fn validate_and_number_chapter(
         }
         sequence.minor_number += 1;
     } else {
-        sequence.major_number += 1;
+        if let Some((number, _)) = sequence.pending.take() {
+            sequence.major_number = number;
+        } else if sequence.major_number == MAX_CHAPTER_NUMBER {
+            errors.push(BookError {
+                origin: origin.clone(),
+                kind: BookErrorKind::ChapterNumberOverflow,
+            });
+            return CandidateResult::Invalid;
+        } else {
+            sequence.major_number += 1;
+        }
         sequence.minor_number = 0;
     }
 
@@ -530,6 +609,7 @@ one chapter were present. Only a complete error-free manifest becomes
 together.
 
 --- Finish the manifest
+chapter_sequence.reject_unused_number(&mut errors);
 if book_marker.is_none() {
     errors.push(BookError {
         origin: origin.clone(),
@@ -888,6 +968,12 @@ pub enum BookErrorKind {
     EmptyChapterLabel,
     EmptyChapterPath,
     MinorBeforeMajor,
+    InvalidChapterNumber,
+    ChapterNumberNotIncreasing {
+        previous: usize,
+    },
+    UnusedChapterNumber,
+    ChapterNumberOverflow,
     InvalidManifestPath {
         path: PathBuf,
     },
@@ -956,6 +1042,19 @@ impl fmt::Display for BookError {
             BookErrorKind::EmptyChapterPath => f.write_str("chapter path is empty"),
             BookErrorKind::MinorBeforeMajor => {
                 f.write_str("a minor chapter must follow a major chapter")
+            }
+            BookErrorKind::InvalidChapterNumber => write!(
+                f,
+                "@chapter_number needs a decimal integer from 1 to {MAX_CHAPTER_NUMBER}"
+            ),
+            BookErrorKind::ChapterNumberNotIncreasing { previous } => {
+                write!(f, "@chapter_number must be greater than {previous}")
+            }
+            BookErrorKind::UnusedChapterNumber => {
+                f.write_str("@chapter_number must be followed by a major chapter entry")
+            }
+            BookErrorKind::ChapterNumberOverflow => {
+                write!(f, "automatic chapter number exceeds {MAX_CHAPTER_NUMBER}")
             }
             BookErrorKind::InvalidManifestPath { path } => {
                 write!(

@@ -74,6 +74,12 @@ pub enum BookErrorKind {
     EmptyChapterLabel,
     EmptyChapterPath,
     MinorBeforeMajor,
+    InvalidChapterNumber,
+    ChapterNumberNotIncreasing {
+        previous: usize,
+    },
+    UnusedChapterNumber,
+    ChapterNumberOverflow,
     InvalidManifestPath {
         path: PathBuf,
     },
@@ -135,6 +141,19 @@ impl fmt::Display for BookError {
             BookErrorKind::EmptyChapterPath => f.write_str("chapter path is empty"),
             BookErrorKind::MinorBeforeMajor => {
                 f.write_str("a minor chapter must follow a major chapter")
+            }
+            BookErrorKind::InvalidChapterNumber => write!(
+                f,
+                "@chapter_number needs a decimal integer from 1 to {MAX_CHAPTER_NUMBER}"
+            ),
+            BookErrorKind::ChapterNumberNotIncreasing { previous } => {
+                write!(f, "@chapter_number must be greater than {previous}")
+            }
+            BookErrorKind::UnusedChapterNumber => {
+                f.write_str("@chapter_number must be followed by a major chapter entry")
+            }
+            BookErrorKind::ChapterNumberOverflow => {
+                write!(f, "automatic chapter number exceeds {MAX_CHAPTER_NUMBER}")
             }
             BookErrorKind::InvalidManifestPath { path } => {
                 write!(
@@ -307,6 +326,10 @@ fn parse_book_manifest_source(
                     }
                     continue;
                 }
+                "@chapter_number" => {
+                    chapter_sequence.request_number(arguments, line_origin, &mut errors);
+                    continue;
+                }
                 "@code_type" | "@comment_type" | "@colorscheme" => {
                     if arguments.is_empty() {
                         errors.push(BookError {
@@ -396,6 +419,7 @@ fn parse_book_manifest_source(
     }
 
     // Finish the manifest
+    chapter_sequence.reject_unused_number(&mut errors);
     if book_marker.is_none() {
         errors.push(BookError {
             origin: origin.clone(),
@@ -449,18 +473,57 @@ fn append_introduction_line(
     });
 }
 
-// Validate and number one manifest chapter
-enum CandidateResult {
-    Introduction,
-    Chapter(ManifestChapter),
-    Invalid,
-}
+// Chapter numbering
+// Both output formats accept the same range as a positive LaTeX counter.
+const MAX_CHAPTER_NUMBER: usize = i32::MAX as usize;
 
 #[derive(Default)]
 struct ChapterSequence {
     paths: HashSet<PathBuf>,
     major_number: usize,
     minor_number: usize,
+    pending: Option<(usize, SourceOrigin)>,
+}
+
+impl ChapterSequence {
+    fn request_number(
+        &mut self,
+        arguments: &str,
+        origin: SourceOrigin,
+        errors: &mut Vec<BookError>,
+    ) {
+        self.reject_unused_number(errors);
+        let number = arguments.parse::<usize>().unwrap_or(0);
+        let kind = if !arguments.bytes().all(|b| b.is_ascii_digit())
+            || !(1..=MAX_CHAPTER_NUMBER).contains(&number)
+        {
+            BookErrorKind::InvalidChapterNumber
+        } else if number <= self.major_number {
+            BookErrorKind::ChapterNumberNotIncreasing {
+                previous: self.major_number,
+            }
+        } else {
+            self.pending = Some((number, origin));
+            return;
+        };
+        errors.push(BookError { origin, kind });
+    }
+
+    fn reject_unused_number(&mut self, errors: &mut Vec<BookError>) {
+        if let Some((_, origin)) = self.pending.take() {
+            errors.push(BookError {
+                origin,
+                kind: BookErrorKind::UnusedChapterNumber,
+            });
+        }
+    }
+}
+
+// Validate and number one manifest chapter
+enum CandidateResult {
+    Introduction,
+    Chapter(ManifestChapter),
+    Invalid,
 }
 
 fn validate_and_number_chapter(
@@ -515,6 +578,7 @@ fn validate_and_number_chapter(
     }
 
     if indented {
+        sequence.reject_unused_number(errors);
         if sequence.major_number == 0 {
             errors.push(BookError {
                 origin: origin.clone(),
@@ -523,7 +587,17 @@ fn validate_and_number_chapter(
         }
         sequence.minor_number += 1;
     } else {
-        sequence.major_number += 1;
+        if let Some((number, _)) = sequence.pending.take() {
+            sequence.major_number = number;
+        } else if sequence.major_number == MAX_CHAPTER_NUMBER {
+            errors.push(BookError {
+                origin: origin.clone(),
+                kind: BookErrorKind::ChapterNumberOverflow,
+            });
+            return CandidateResult::Invalid;
+        } else {
+            sequence.major_number += 1;
+        }
         sequence.minor_number = 0;
     }
 

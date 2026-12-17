@@ -148,6 +148,81 @@ Intro with [an embedded chapter](chapters/embedded.lit).\n\
 }
 
 #[test]
+fn a_requested_number_applies_to_one_major_entry_and_counting_resumes() {
+    let source = r#"@book
+@title Draft
+[Start](a.lit)
+    [More](b.lit)
+@chapter_number 20
+
+[A guide](guide.html)
+[Later](c.lit)
+    [Details](d.lit)
+    [Tables](e.lit)
+[Next](f.lit)
+@chapter_number 22
+[End](g.lit)
+"#;
+    let book = parse_book_manifest_str("draft.lit", source).unwrap();
+    let numbers = book
+        .chapters
+        .iter()
+        .map(|entry| (entry.major_number, entry.minor_number))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        numbers,
+        [(1, 0), (1, 1), (20, 0), (20, 1), (20, 2), (21, 0), (22, 0)]
+    );
+    assert_eq!(book.chapters[2].origin.line, 8);
+    assert!(book.commands.is_empty());
+    assert!(!book.introduction.contains("@chapter_number"));
+    assert!(book.introduction.contains("[A guide](guide.html)"));
+}
+
+#[test]
+fn chapter_number_errors_identify_the_request_or_the_overflowing_entry() {
+    let prefix = "@book\n@title Draft\n@chapter_number 4\n[First](a.lit)\n";
+    let error = |tail: &str| {
+        let source = format!("{prefix}{tail}");
+        let errors = parse_book_manifest_str("draft.lit", &source).unwrap_err();
+        assert_eq!(errors.as_slice().len(), 1, "{errors:?}");
+        errors.into_vec().pop().unwrap()
+    };
+    for number in ["", "0", "-1", "+3", "1.2", "4 5", "five", "2147483648"] {
+        let bad = error(&format!("@chapter_number {number}\n[Next](b.lit)"));
+        assert_eq!(bad.origin, SourceOrigin::new("draft.lit", 5));
+        assert_eq!(bad.kind, BookErrorKind::InvalidChapterNumber);
+    }
+    for number in [3, 4] {
+        let bad = error(&format!("@chapter_number {number}\n[Next](b.lit)"));
+        assert_eq!(bad.origin.line, 5);
+        assert_eq!(
+            bad.kind,
+            BookErrorKind::ChapterNumberNotIncreasing { previous: 4 }
+        );
+    }
+    for tail in [
+        "",
+        "    [Minor](b.lit)",
+        "@chapter_number 21\n[Next](b.lit)",
+    ] {
+        let bad = error(&format!("@chapter_number 20\n{tail}"));
+        assert_eq!(bad.origin.line, 5);
+        assert_eq!(bad.kind, BookErrorKind::UnusedChapterNumber);
+    }
+    let bad = error("@chapter_number 2147483647\n[Last](b.lit)\n[Extra](c.lit)");
+    assert_eq!(bad.origin.line, 7);
+    assert_eq!(bad.kind, BookErrorKind::ChapterNumberOverflow);
+
+    let errors = parse_str("first.lit", "@title First\n@chapter_number 5").unwrap_err();
+    assert_eq!(errors.as_slice()[0].origin.line, 2);
+    assert_eq!(
+        errors.as_slice()[0].kind,
+        litweb::parser::ParseErrorKind::ChapterNumberOutsideManifest
+    );
+}
+
+#[test]
 fn greeting_book_example_produces_the_documented_program() {
     let directory = TestDirectory::new("greeting-example");
     directory.write(
@@ -301,6 +376,7 @@ fn manifest_fences_keep_commands_and_chapter_links_in_introduction_prose() {
     let source = r#"@book
 @title Fenced Manifest
 ```text
+@chapter_number 20
 @title Example Title
 [Example chapter](example.lit)
 ```
@@ -310,6 +386,8 @@ fn manifest_fences_keep_commands_and_chapter_links_in_introduction_prose() {
 
     assert_eq!(manifest.title, "Fenced Manifest");
     assert_eq!(manifest.chapters.len(), 1);
+    assert_eq!(manifest.chapters[0].major_number, 1);
+    assert!(manifest.introduction.contains("@chapter_number 20"));
     assert_eq!(manifest.chapters[0].source_path, Path::new("real.lit"));
     assert!(manifest.introduction.contains("@title Example Title"));
     assert!(
@@ -323,7 +401,7 @@ fn manifest_fences_keep_commands_and_chapter_links_in_introduction_prose() {
             .iter()
             .map(|line| line.origin.line)
             .collect::<Vec<_>>(),
-        vec![3, 4, 5, 6, 8]
+        vec![3, 4, 5, 6, 7, 9]
     );
 }
 
@@ -334,6 +412,7 @@ fn manifest_tables_keep_commands_and_chapter_links_in_introduction_prose() {
 Example | Meaning
 --- | ---
 @title Example Title | literal source
+@chapter_number 20 | literal source
 [Example chapter](example.lit) | literal source
 
 [Real chapter](real.lit)

@@ -647,8 +647,8 @@ fn render_fenced_prose(
     }
     output.push('>');
 
-    for line in fence.content_start..fence.content_end {
-        let text = &block.lines[line].text;
+    for line in &block.lines[fence.content_start..fence.content_end] {
+        let text = &line.text;
         let indentation = text
             .bytes()
             .take(fence.indentation)

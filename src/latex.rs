@@ -271,23 +271,27 @@ fn render_book_document(
         .push_str("\\tableofcontents\n\\LitwebPrepareLiterateMainMatter\n\\mainmatter\n");
 
     let mini_index = (!mini_index.meanings.is_empty()).then_some(mini_index);
-    let mut major_chapter_active = false;
+    let mut previous_major = 0;
     let mut mini_index_active = false;
     for (chapter_index, chapter) in program.chapters.iter().enumerate() {
         if chapter.minor_number == 0 {
-            if major_chapter_active {
+            if previous_major != 0 {
                 if mini_index_active {
                     output.push_str("\\LitwebMiniIndexEnd\n");
                     mini_index_active = false;
                 }
                 output.push_str("\\LitwebLiterateChapterEnd\n");
             }
+            if chapter.major_number > previous_major + 1 {
+                let before = chapter.major_number - 1;
+                let _ = writeln!(output, "\\setcounter{{chapter}}{{{before}}}");
+            }
             render_book_chapter_heading(&mut output, chapter, chapter_index, true);
             if mini_index.is_some() {
                 output.push_str("\\LitwebMiniIndexBegin\n");
                 mini_index_active = true;
             }
-            major_chapter_active = true;
+            previous_major = chapter.major_number;
         } else {
             render_book_chapter_heading(&mut output, chapter, chapter_index, false);
         }
@@ -301,7 +305,7 @@ fn render_book_document(
             &mut errors,
         );
     }
-    if major_chapter_active {
+    if previous_major != 0 {
         if mini_index_active {
             output.push_str("\\LitwebMiniIndexEnd\n");
         }
@@ -453,8 +457,8 @@ fn render_prose(
         match element {
             ProseBlock::Paragraph { start, end } => {
                 let mut source = InlineSource::new();
-                for line in start..end {
-                    source.push_line(&block.lines[line].text, &block.lines[line].origin);
+                for line in &block.lines[start..end] {
+                    source.push_line(&line.text, &line.origin);
                 }
                 output.push_str("\\par ");
                 render_inline_elements(
@@ -616,8 +620,8 @@ fn render_prose_list(
 
 fn render_fenced_prose(output: &mut String, block: &Block, fence: &FencedProse) {
     output.push_str("\\begin{LitwebCode}\n");
-    for line in fence.content_start..fence.content_end {
-        let text = &block.lines[line].text;
+    for line in &block.lines[fence.content_start..fence.content_end] {
+        let text = &line.text;
         let indentation = text
             .bytes()
             .take(fence.indentation)

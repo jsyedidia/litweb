@@ -209,6 +209,7 @@ pub struct ParseError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParseErrorKind {
     InvalidUtf8 { valid_up_to: usize },
+    ChapterNumberOutsideManifest,
     UnsupportedCommand { name: String },
     MissingCommandArguments { name: String },
     PageCommandAfterSection { name: String },
@@ -231,6 +232,9 @@ impl fmt::Display for ParseError {
         match &self.kind {
             ParseErrorKind::InvalidUtf8 { valid_up_to } => {
                 write!(f, "input is not UTF-8 at byte {valid_up_to}")
+            }
+            ParseErrorKind::ChapterNumberOutsideManifest => {
+                f.write_str("@chapter_number belongs in the book manifest")
             }
             ParseErrorKind::UnsupportedCommand { name } => {
                 write!(f, "command {name} is not supported yet")
@@ -519,6 +523,10 @@ impl Parser {
                         name,
                         arguments,
                     );
+                    return;
+                }
+                "@chapter_number" => {
+                    self.error(line.origin, ParseErrorKind::ChapterNumberOutsideManifest);
                     return;
                 }
                 name if is_deferred_command(name) => {
